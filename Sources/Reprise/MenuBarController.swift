@@ -21,6 +21,8 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
     let library = MacroLibrary()
 
     private var globalHotkeyIDs: [UInt32] = []
+    /// Macro hotkeys Carbon refused last time, so the warning is shown once.
+    private var lastHotkeyFailures: Set<String> = []
     private var perMacroHotkeyIDs: [UInt32: UUID] = [:]   // hotkey-id → macro id
     private var dockBadgeTimer: Timer?
     private var playStartTime: CFAbsoluteTime = 0
@@ -47,6 +49,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
         observeStateForIcon()
         observeLibraryForHotkeys()
         observeAccessibilityRevocation()
+        observeHotkeyMechanism()
         registerAllHotkeys()
         loadInitialMacroIntoRecorder()
     }
@@ -285,6 +288,16 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
             .store(in: &cancellables)
     }
 
+    /// With Accessibility, hotkeys are matched by an event tap (exact key codes,
+    /// works with ISO keys such as the one left of 1); without it, by Carbon.
+    /// @Published replays the current value, so this also sets the initial mode.
+    private func observeHotkeyMechanism() {
+        state.$accessibilityGranted
+            .removeDuplicates()
+            .sink { granted in HotkeyManager.shared.setEventTapEnabled(granted) }
+            .store(in: &cancellables)
+    }
+
     private func registerAllHotkeys() {
         registerGlobalHotkeys()
         refreshPerMacroHotkeys()
@@ -333,6 +346,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
         perMacroHotkeyIDs.removeAll()
 
         let globals = globalHotkeys
+        var failed: [String] = []
         for macro in library.macros {
             guard let hk = macro.hotkey else { continue }
             // Skip if conflicts with global hotkeys.
@@ -343,8 +357,16 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
                 self.playMacroByID(macroID)
             }) {
                 perMacroHotkeyIDs[id] = macroID
+            } else {
+                failed.append("\(hk.name) (“\(macro.name)”)")
             }
         }
+        let failures = Set(failed)
+        if !failures.isEmpty, failures != lastHotkeyFailures {
+            state.statusMessage = "Could not register \(failed.joined(separator: ", ")) — macOS or another app reserves it. Pick another shortcut."
+            NSSound.beep()
+        }
+        lastHotkeyFailures = failures
     }
 
     private func refreshIgnoredKeyCodes() {
@@ -380,6 +402,9 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
             owner != .macro($0.id) && $0.hotkey?.conflicts(with: candidate) == true
         }) {
             return "\(candidate.name) is already used by “\(macro.name)”."
+        }
+        if HotkeyManager.isSystemShortcut(keyCode: candidate.keyCode, modifiers: candidate.modifiers) {
+            return "\(candidate.name) is a macOS keyboard shortcut. Turn it off in System Settings → Keyboard → Keyboard Shortcuts, then try again."
         }
         if !HotkeyManager.shared.isAvailable(keyCode: candidate.keyCode, modifiers: candidate.modifiers) {
             return "\(candidate.name) is taken by macOS or another app."
@@ -542,9 +567,9 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
     private func beginRecordingFlow() {
         // Fail immediately instead of making the user sit through a countdown
         // before discovering that macOS cannot start the capture.
+        state.refreshPermissions()
         guard state.inputMonitoringGranted else {
-            state.statusMessage = "Input Monitoring permission is required to record."
-            SoundController.shared.play(.error)
+            reportBlocked("Input Monitoring permission is required to record.")
             return
         }
         if player.isPlaying || playbackPending { stopPlayback() }
@@ -625,14 +650,14 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
     }
 
     private func play(isChained: Bool) {
+        // Grants made a moment ago in System Settings count immediately.
+        state.refreshPermissions()
         guard state.accessibilityGranted else {
-            state.statusMessage = "Playback requires Accessibility permission."
-            SoundController.shared.play(.error)
+            reportBlocked("Playback requires Accessibility permission.")
             return
         }
         guard state.inputMonitoringGranted else {
-            state.statusMessage = "Playback requires Input Monitoring to stop when you use the mouse or keyboard."
-            SoundController.shared.play(.error)
+            reportBlocked("Playback requires Input Monitoring to stop when you use the mouse or keyboard.")
             return
         }
         guard !recorder.events.isEmpty else {
@@ -745,6 +770,20 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
         } else {
             if popover.isShown { popover.performClose(nil) }
             startPlayback()
+        }
+    }
+
+    /// A hotkey can fire while Reprise is hidden, where a status message alone
+    /// goes unseen (and sounds are off by default). Beep and bring up the window
+    /// whose banner shows which permission is missing.
+    private func reportBlocked(_ message: String) {
+        state.statusMessage = message
+        NSSound.beep()
+        if state.menuBarOnly {
+            showPopoverProgrammatically()
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
+            showMainWindow()
         }
     }
 

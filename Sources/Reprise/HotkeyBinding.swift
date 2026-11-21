@@ -105,7 +105,17 @@ struct HotkeyBinding: Codable, Equatable, Sendable {
         let hasStrongModifier = chord.modifiers
             & (HotkeyChord.carbonCommand | HotkeyChord.carbonOption | HotkeyChord.carbonControl) != 0
         if !chord.isFunctionKey && !hasStrongModifier {
-            return "Add ⌘, ⌥ or ⌃ — a bare key would be blocked in every app."
+            return "Add ⌘ or ⌃ — a bare key would be blocked in every app."
+        }
+        // Since macOS 15, global hotkeys whose only modifiers are ⌥ or ⌥⇧ are
+        // refused by the system (they could be used to capture typed text).
+        let optionShift = HotkeyChord.carbonOption | HotkeyChord.carbonShift
+        if !chord.isFunctionKey,
+           chord.modifiers & HotkeyChord.carbonOption != 0,
+           chord.modifiers & ~optionShift == 0 {
+            if #available(macOS 15.0, *) {
+                return "macOS doesn't allow shortcuts with only ⌥ or ⌥⇧ — add ⌘ or ⌃."
+            }
         }
         return nil
     }

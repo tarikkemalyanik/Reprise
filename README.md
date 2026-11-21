@@ -95,7 +95,7 @@ Selecting a saved macro during recording saves the capture first. Editor changes
 
 Configurable in **Preferences → Hotkeys**. Any saved macro can also have its own shortcut assigned via the card's "⋯ → Assign Hotkey" — that shortcut will play that specific macro from any app.
 
-Shortcuts can be any key combination: click the shortcut field and press, for example, **⌃⌥1**, **⌘⇧K** or **F5**. Letters, digits and symbols need at least one of ⌘, ⌥ or ⌃, because a bare key would be blocked in every app; F1–F20 also work on their own. A chord already used by another Reprise action, another macro, or (best effort) another app is refused with an explanation. Esc cancels capture. Existing F-key assignments keep working unchanged.
+Shortcuts can be any key combination: click the shortcut field and press, for example, **⌃⌥1**, **⌘⇧K** or **F5**. Letters, digits and symbols need ⌘ or ⌃ (⌥ and ⇧ can be added): a bare key would be blocked in every app, and since macOS 15 the system refuses shortcuts whose only modifiers are ⌥ or ⌥⇧. F1–F20 also work on their own — on a MacBook hold **fn** with them, or turn on **System Settings → Keyboard → Keyboard Shortcuts → Function Keys → Use F1, F2, etc. keys as standard function keys**. If a shortcut is pressed while Accessibility or Input Monitoring is missing, Reprise beeps and opens its window to show what needs granting. A chord already used by another Reprise action, another macro, or (best effort) another app is refused with an explanation. Esc cancels capture. Existing F-key assignments keep working unchanged.
 
 Control shortcut keystrokes are excluded from recordings as exact chords: with ⌃⌥K assigned, ⌃⌥K is left out but a plain K typed during the recording is kept. Ordinary input is still recorded while a control hotkey is held. A shortcut typed by a macro during its own playback never triggers another Reprise action. During playback, moving the mouse, clicking, scrolling, or pressing a key stops the macro and any remaining loops or chain. The macro's own generated input does not stop it, and releasing the shortcut or click that launched playback is ignored. This also applies to exported `.command` scripts. Playback requires Input Monitoring so this stop behavior remains available.
 
@@ -190,7 +190,7 @@ Requires the macOS 26 SDK (Xcode 26+) to compile the Liquid Glass layer; the app
 | `MacroLibrary.swift` | Persistent library + filters + statistics |
 | `Recorder.swift` | Live capture via `CGEvent.tapCreate(.cgSessionEventTap)` |
 | `Player.swift` | Playback via `CGEvent.post`, loops + speed |
-| `HotkeyManager.swift` | Global hotkeys via Carbon `RegisterEventHotKey` |
+| `HotkeyManager.swift` | Global hotkeys: an event tap that matches exact key codes (with Accessibility), Carbon `RegisterEventHotKey` otherwise |
 | `HotkeyBinding.swift` | Shortcut chords (key + modifiers), labels and validation |
 | `WindowAnchoring.swift` | Window anchors, display layouts, following moved windows during playback |
 | `MacroCleanup.swift` | Tidy up: thin mouse moves, shorten pauses |
@@ -214,7 +214,7 @@ Requires the macOS 26 SDK (Xcode 26+) to compile the Liquid Glass layer; the app
 
 - **Window-relative, not element-aware.** Clicks follow a moved window, but they keep their offset from the window's top-left corner, so resizing a window (or a layout change inside it) can still misfire. Macros recorded before this feature, and imported ones, use plain screen coordinates.
 - **Hardened input paths.** A few apps (some banking apps, secure password fields) reject synthesized input. That's by design at the OS layer.
-- **Reserved shortcuts.** Globally-reserved system shortcuts like ⌘Space can't be rebound as Reprise hotkeys.
+- **Reserved shortcuts.** Chords that are enabled macOS keyboard shortcuts (⌘Space, “Move focus to next window”, …) are refused with a hint; turn the macOS shortcut off in **System Settings → Keyboard → Keyboard Shortcuts** to use the chord in Reprise. Without Accessibility permission Reprise falls back to Carbon hotkeys, which may not see some ISO-keyboard keys (such as the one left of 1).
 
 ## License
 

@@ -1785,7 +1785,7 @@ private struct HotkeyAssignmentSheet: View {
                 )
             }
 
-            Text("Combine letters, numbers or symbols with ⌘, ⌥ or ⌃ — for example ⌃⌥1 or ⌘⇧K. F-keys also work on their own.")
+            Text("Combine a letter, number or symbol with ⌘ or ⌃ (⌥ and ⇧ can be added) — for example ⌃⌥1 or ⌘⇧K. F-keys also work on their own; on a MacBook, hold fn while pressing them.")
                 .font(.system(size: 10))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -2044,7 +2044,7 @@ struct SettingsPanel: View {
                 get: { state.playHotkey },
                 set: { state.playHotkey = $0; controller.reapplyHotkeys() }
             ))
-            Text("Control shortcut keystrokes are excluded from recordings. Other input is still recorded while a hotkey is held.")
+            Text("Control shortcut keystrokes are excluded from recordings. Other input is still recorded while a hotkey is held. On a MacBook, F-keys need fn held — or turn on “Use F1, F2, etc. keys as standard function keys” in System Settings → Keyboard.")
                 .font(.system(size: 10))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

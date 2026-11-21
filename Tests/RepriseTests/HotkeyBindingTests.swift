@@ -48,6 +48,16 @@ final class HotkeyBindingTests: XCTestCase {
                                    characters: nil).validationError)
     }
 
+    func testOptionOnlyCombosAreRejectedWhereMacOSRefusesThem() throws {
+        guard #available(macOS 15.0, *) else { throw XCTSkip("restriction starts with macOS 15") }
+        let opt = HotkeyChord.carbonOption, shift = HotkeyChord.carbonShift
+        XCTAssertNotNil(HotkeyBinding(keyCode: UInt16(kVK_ANSI_1), modifiers: opt, characters: "1").validationError)
+        XCTAssertNotNil(HotkeyBinding(keyCode: UInt16(kVK_ANSI_K), modifiers: opt | shift, characters: "k").validationError)
+        XCTAssertNil(HotkeyBinding(keyCode: UInt16(kVK_ANSI_1), modifiers: opt | HotkeyChord.carbonControl,
+                                   characters: "1").validationError)
+        XCTAssertNil(HotkeyBinding(keyCode: UInt16(kVK_F5), modifiers: opt, characters: nil).validationError)
+    }
+
     func testModifierKeyAloneIsRejected() {
         XCTAssertNotNil(HotkeyBinding(keyCode: UInt16(kVK_Command), modifiers: HotkeyChord.carbonCommand,
                                       characters: nil).validationError)

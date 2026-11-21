@@ -1,35 +1,225 @@
 import Cocoa
 import Carbon.HIToolbox
 
-/// Registers global hotkeys via Carbon. Survives app activation state changes.
+/// Global hotkeys, delivered by one of two mechanisms — never both at once:
+///
+/// • **Event tap** (when Accessibility is granted, which playback needs anyway):
+///   matches the key code exactly as the shortcut field captured it and
+///   swallows the chord so the frontmost app doesn't also react. This is what
+///   makes keys like the one left of 1 on ISO/Turkish keyboards work, where
+///   macOS can report a different key code than Carbon hotkeys expect.
+/// • **Carbon `RegisterEventHotKey`** as the fallback without that permission.
 final class HotkeyManager {
     static let shared = HotkeyManager()
 
     private struct Spec {
         let keyCode: UInt32
         let modifiers: UInt32
+
+        var chord: HotkeyChord {
+            HotkeyChord(keyCode: UInt16(truncatingIfNeeded: keyCode),
+                        modifiers: modifiers & HotkeyChord.supportedModifiers)
+        }
     }
 
-    private static let signature: OSType = 0x52505253 /* "RPRS" */
-    private static let probeSignature: OSType = 0x544B5950 /* "TKYP" */
+    private static let signature: OSType = 0x52505253       /* "RPRS" */
+    private static let probeSignature: OSType = 0x52505250  /* "RPRP" */
 
     private var refs: [UInt32: EventHotKeyRef] = [:]
     private var handlers: [UInt32: () -> Void] = [:]
     private var specs: [UInt32: Spec] = [:]
-    private var suppressedKeys: Set<UInt32> = []
+    /// Key code → when a press of it interrupted playback. The hotkey
+    /// notification for that same press must not start another action.
+    /// Time-limited because with combos the matching release may never be
+    /// reported (a plain K interrupting playback is not the ⌃⌥K chord), which
+    /// would otherwise swallow the next real press.
+    private var suppressedKeys: [UInt32: CFAbsoluteTime] = [:]
+    private static let suppressionWindow: CFAbsoluteTime = 1.0
     private var interruptingModifiers: Set<UInt16> = []
     private var nextID: UInt32 = 1
     private var eventHandler: EventHandlerRef?
-    /// While > 0 (a shortcut field is capturing), every hotkey is unregistered
-    /// from Carbon so the press reaches the field instead of firing an action.
+    /// While > 0 (a shortcut field is capturing), no hotkey fires, so the
+    /// press reaches the field instead.
     private var suspendCount = 0
+
+    private var tap: CFMachPort?
+    private var tapSource: CFRunLoopSource?
+    /// Keys whose hotkey press the tap swallowed; their release is swallowed too.
+    private var swallowedKeys: Set<UInt16> = []
+
+    /// True when hotkeys are matched by the event tap rather than Carbon.
+    var usesEventTap: Bool { tap != nil }
 
     private init() {
         installHandler()
     }
 
+    // MARK: - Registration
+
+    /// Registers a global hotkey. Returns nil when Carbon refuses the chord
+    /// (only detectable while Carbon is the active mechanism).
+    @discardableResult
+    func register(keyCode: UInt32, modifiers: UInt32 = 0, handler: @escaping () -> Void) -> UInt32? {
+        let id = nextID
+        nextID += 1
+        let spec = Spec(keyCode: keyCode, modifiers: modifiers)
+        if carbonActive {
+            guard let ref = registerRef(id: id, spec: spec) else { return nil }
+            refs[id] = ref
+        }
+        handlers[id] = handler
+        specs[id] = spec
+        return id
+    }
+
+    func unregister(_ id: UInt32) {
+        if let ref = refs.removeValue(forKey: id) { UnregisterEventHotKey(ref) }
+        handlers.removeValue(forKey: id)
+        if let spec = specs.removeValue(forKey: id) { suppressedKeys.removeValue(forKey: spec.keyCode) }
+    }
+
+    func unregisterAll() {
+        for ref in refs.values { UnregisterEventHotKey(ref) }
+        refs.removeAll()
+        handlers.removeAll()
+        specs.removeAll()
+        suppressedKeys.removeAll()
+        interruptingModifiers.removeAll()
+    }
+
+    var registeredKeyCodes: Set<UInt16> {
+        Set(specs.values.compactMap { UInt16(exactly: $0.keyCode) })
+    }
+
+    // MARK: - Mechanism
+
+    /// Switch between the event tap (`true`) and Carbon (`false`). Call when
+    /// Accessibility permission changes. Falls back to Carbon if the tap
+    /// cannot be created.
+    func setEventTapEnabled(_ enabled: Bool) {
+        if enabled, tap == nil {
+            installTap()
+        } else if !enabled, tap != nil {
+            removeTap()
+        }
+        syncCarbonRegistrations()
+    }
+
+    /// Temporarily silence every hotkey so a shortcut field can capture any
+    /// key press, including ones Reprise itself has registered.
+    func suspendAll() {
+        suspendCount += 1
+        syncCarbonRegistrations()
+    }
+
+    func resumeAll() {
+        guard suspendCount > 0 else { return }
+        suspendCount -= 1
+        syncCarbonRegistrations()
+    }
+
+    private var carbonActive: Bool { suspendCount == 0 && tap == nil }
+
+    /// Carbon holds registrations exactly when it is the active mechanism.
+    private func syncCarbonRegistrations() {
+        if carbonActive {
+            for (id, spec) in specs where refs[id] == nil {
+                if let ref = registerRef(id: id, spec: spec) { refs[id] = ref }
+            }
+        } else {
+            for ref in refs.values { UnregisterEventHotKey(ref) }
+            refs.removeAll()
+        }
+    }
+
+    private func registerRef(id: UInt32, spec: Spec) -> EventHotKeyRef? {
+        var ref: EventHotKeyRef?
+        let status = RegisterEventHotKey(
+            spec.keyCode,
+            spec.modifiers,
+            EventHotKeyID(signature: Self.signature, id: id),
+            GetApplicationEventTarget(),
+            0,
+            &ref
+        )
+        return status == noErr ? ref : nil
+    }
+
+    // MARK: - Conflict checks
+
+    /// Best-effort check that no other app holds this chord exclusively via
+    /// Carbon. Call while hotkeys are suspended so Reprise's own don't count.
+    func isAvailable(keyCode: UInt32, modifiers: UInt32) -> Bool {
+        var ref: EventHotKeyRef?
+        let status = RegisterEventHotKey(
+            keyCode,
+            modifiers,
+            EventHotKeyID(signature: Self.probeSignature, id: 0),
+            GetApplicationEventTarget(),
+            OptionBits(kEventHotKeyExclusive),
+            &ref
+        )
+        guard status == noErr, let ref else { return false }
+        UnregisterEventHotKey(ref)
+        return true
+    }
+
+    /// Whether an enabled macOS keyboard shortcut (System Settings → Keyboard
+    /// → Keyboard Shortcuts) uses this chord. The system acts on those first.
+    static func isSystemShortcut(keyCode: UInt32, modifiers: UInt32) -> Bool {
+        var unmanaged: Unmanaged<CFArray>?
+        guard CopySymbolicHotKeys(&unmanaged) == noErr,
+              let array = unmanaged?.takeRetainedValue(),
+              let entries = (array as NSArray) as? [[String: Any]] else { return false }
+        let wanted = modifiers & HotkeyChord.supportedModifiers
+        return entries.contains { entry in
+            // The CFSTR key constants are not imported into Swift; use their values.
+            guard (entry["kHISymbolicHotKeyEnabled"] as? Bool) == true,
+                  let code = (entry["kHISymbolicHotKeyCode"] as? NSNumber)?.uint32Value,
+                  let mods = (entry["kHISymbolicHotKeyModifiers"] as? NSNumber)?.uint32Value else { return false }
+            return code == keyCode && (mods & HotkeyChord.supportedModifiers) == wanted
+        }
+    }
+
+    // MARK: - Playback interplay
+
+    /// The same physical press that interrupted playback must not subsequently
+    /// start another macro when its hotkey notification arrives.
+    func suppressUntilRelease(keyCode: UInt32) {
+        if specs.values.contains(where: { $0.keyCode == keyCode }) {
+            suppressedKeys[keyCode] = CFAbsoluteTimeGetCurrent()
+        }
+    }
+
+    func suppressWhileModifierHeld(keyCode: UInt16) {
+        // Caps Lock is latched, so it is not a held shortcut prefix.
+        if keyCode != 57 { interruptingModifiers.insert(keyCode) }
+    }
+
+    /// Fn or Command can interrupt playback before the main key in a shortcut
+    /// arrives. Do not let the rest of that same chord restart playback/capture.
+    var shouldSuppressControlAction: Bool {
+        interruptingModifiers = interruptingModifiers.filter {
+            CGEventSource.keyState(.hidSystemState, key: $0)
+        }
+        return !interruptingModifiers.isEmpty
+    }
+
+    /// True (once) if `key` interrupted playback within the suppression window.
+    private func consumeSuppression(of key: UInt32) -> Bool {
+        guard let since = suppressedKeys.removeValue(forKey: key) else { return false }
+        return CFAbsoluteTimeGetCurrent() - since < Self.suppressionWindow
+    }
+
+    private func fire(_ id: UInt32, keyCode: UInt32) {
+        guard !consumeSuppression(of: keyCode), !shouldSuppressControlAction else { return }
+        handlers[id]?()
+    }
+
+    // MARK: - Carbon delivery
+
     private func installHandler() {
-        var specs = [
+        var types = [
             EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed)),
             EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyReleased))
         ]
@@ -47,127 +237,81 @@ final class HotkeyManager {
                     nil,
                     &hkID
                 )
-                if status == noErr, hkID.signature == HotkeyManager.signature {
-                    let manager = HotkeyManager.shared
-                    if manager.suspendCount == 0, let key = manager.specs[hkID.id]?.keyCode {
-                        if GetEventKind(eventRef) == UInt32(kEventHotKeyReleased) {
-                            manager.suppressedKeys.remove(key)
-                        } else if manager.suppressedKeys.contains(key) || manager.shouldSuppressControlAction {
-                            manager.suppressedKeys.insert(key)
-                        } else {
-                            manager.handlers[hkID.id]?()
-                        }
-                    }
+                guard status == noErr, hkID.signature == HotkeyManager.signature else { return noErr }
+                let manager = HotkeyManager.shared
+                guard manager.carbonActive, let key = manager.specs[hkID.id]?.keyCode else { return noErr }
+                if GetEventKind(eventRef) == UInt32(kEventHotKeyReleased) {
+                    manager.suppressedKeys.removeValue(forKey: key)
+                } else {
+                    manager.fire(hkID.id, keyCode: key)
                 }
                 return noErr
             },
-            specs.count, &specs, nil, &eventHandler
+            types.count, &types, nil, &eventHandler
         )
     }
 
-    /// Registers a global hotkey. Returns nil when Carbon refuses the chord.
-    /// While suspended the chord is stored and registered on resume.
-    @discardableResult
-    func register(keyCode: UInt32, modifiers: UInt32 = 0, handler: @escaping () -> Void) -> UInt32? {
-        let id = nextID
-        nextID += 1
-        let spec = Spec(keyCode: keyCode, modifiers: modifiers)
-        if suspendCount == 0 {
-            guard let ref = registerRef(id: id, spec: spec) else { return nil }
-            refs[id] = ref
+    // MARK: - Event tap delivery
+
+    private func installTap() {
+        let mask = (CGEventMask(1) << CGEventType.keyDown.rawValue) | (CGEventMask(1) << CGEventType.keyUp.rawValue)
+        guard let newTap = CGEvent.tapCreate(
+            tap: .cgSessionEventTap,
+            place: .headInsertEventTap,
+            options: .defaultTap,
+            eventsOfInterest: mask,
+            callback: { _, type, event, _ in
+                HotkeyManager.shared.handleTap(type: type, event: event)
+            },
+            userInfo: nil
+        ), let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, newTap, 0) else {
+            NSLog("Reprise: hotkey event tap unavailable; using Carbon hotkeys.")
+            return
         }
-        handlers[id] = handler
-        specs[id] = spec
-        return id
+        tap = newTap
+        tapSource = source
+        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+        CGEvent.tapEnable(tap: newTap, enable: true)
     }
 
-    private func registerRef(id: UInt32, spec: Spec) -> EventHotKeyRef? {
-        var ref: EventHotKeyRef?
-        let status = RegisterEventHotKey(
-            spec.keyCode,
-            spec.modifiers,
-            EventHotKeyID(signature: Self.signature, id: id),
-            GetApplicationEventTarget(),
-            0,
-            &ref
-        )
-        return status == noErr ? ref : nil
-    }
-
-    func unregister(_ id: UInt32) {
-        if let ref = refs[id] { UnregisterEventHotKey(ref) }
-        refs.removeValue(forKey: id)
-        handlers.removeValue(forKey: id)
-        if let spec = specs.removeValue(forKey: id) { suppressedKeys.remove(spec.keyCode) }
-    }
-
-    /// Temporarily release every chord so a shortcut field can capture any
-    /// key press, including ones Reprise itself has registered.
-    func suspendAll() {
-        suspendCount += 1
-        guard suspendCount == 1 else { return }
-        for ref in refs.values { UnregisterEventHotKey(ref) }
-        refs.removeAll()
-    }
-
-    func resumeAll() {
-        guard suspendCount > 0 else { return }
-        suspendCount -= 1
-        guard suspendCount == 0 else { return }
-        for (id, spec) in specs {
-            if let ref = registerRef(id: id, spec: spec) { refs[id] = ref }
+    private func removeTap() {
+        if let tap {
+            CGEvent.tapEnable(tap: tap, enable: false)
+            CFMachPortInvalidate(tap)
         }
+        if let tapSource { CFRunLoopRemoveSource(CFRunLoopGetMain(), tapSource, .commonModes) }
+        tap = nil
+        tapSource = nil
+        swallowedKeys.removeAll()
     }
 
-    /// Best-effort check that no other app holds this chord exclusively.
-    /// System-reserved shortcuts (e.g. ⌘Space for Spotlight) may still pass
-    /// here yet never reach Reprise.
-    func isAvailable(keyCode: UInt32, modifiers: UInt32) -> Bool {
-        var ref: EventHotKeyRef?
-        let status = RegisterEventHotKey(
-            keyCode,
-            modifiers,
-            EventHotKeyID(signature: Self.probeSignature, id: 0),
-            GetApplicationEventTarget(),
-            OptionBits(kEventHotKeyExclusive),
-            &ref
-        )
-        guard status == noErr, let ref else { return false }
-        UnregisterEventHotKey(ref)
-        return true
-    }
-
-    /// The same physical press that interrupted playback must not subsequently
-    /// start another macro when Carbon delivers its hotkey notification.
-    func suppressUntilRelease(keyCode: UInt32) {
-        if specs.values.contains(where: { $0.keyCode == keyCode }) { suppressedKeys.insert(keyCode) }
-    }
-
-    func suppressWhileModifierHeld(keyCode: UInt16) {
-        // Caps Lock is latched, so it is not a held shortcut prefix.
-        if keyCode != 57 { interruptingModifiers.insert(keyCode) }
-    }
-
-    /// Fn or Command can interrupt playback before the main key in a shortcut
-    /// arrives. Do not let the rest of that same chord restart playback/capture.
-    var shouldSuppressControlAction: Bool {
-        interruptingModifiers = interruptingModifiers.filter {
-            CGEventSource.keyState(.hidSystemState, key: $0)
+    /// Runs on the main run loop for every key press system-wide, so it only
+    /// compares against the registered chords and defers actions.
+    private func handleTap(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
+        let pass = Unmanaged.passUnretained(event)
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
+            return pass
         }
-        return !interruptingModifiers.isEmpty
-    }
+        // Macro playback can type a chord; that must never trigger an action.
+        guard suspendCount == 0, !SyntheticPlaybackInput.isPlaybackEvent(event) else { return pass }
+        let keyCode = UInt16(truncatingIfNeeded: event.getIntegerValueField(.keyboardEventKeycode))
 
-    var registeredKeyCodes: Set<UInt16> {
-        Set(specs.values.compactMap { UInt16(exactly: $0.keyCode) })
-    }
-
-    func unregisterAll() {
-        for ref in refs.values { UnregisterEventHotKey(ref) }
-        refs.removeAll()
-        handlers.removeAll()
-        specs.removeAll()
-        suppressedKeys.removeAll()
-        interruptingModifiers.removeAll()
+        switch type {
+        case .keyDown:
+            let chord = HotkeyChord(keyCode: keyCode, modifiers: HotkeyChord.carbonModifiers(from: event.flags))
+            guard let id = specs.first(where: { $0.value.chord == chord })?.key else { return pass }
+            swallowedKeys.insert(keyCode)
+            if event.getIntegerValueField(.keyboardEventAutorepeat) == 0 {
+                // Leave the tap callback quickly; app logic runs right after.
+                DispatchQueue.main.async { [weak self] in self?.fire(id, keyCode: UInt32(keyCode)) }
+            }
+            return nil
+        case .keyUp:
+            return swallowedKeys.remove(keyCode) != nil ? nil : pass
+        default:
+            return pass
+        }
     }
 }
 

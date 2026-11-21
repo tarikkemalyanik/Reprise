@@ -13,20 +13,39 @@ extension HotkeyChord {
 /// Owns the keyboard while a shortcut field is listening. Reprise's own
 /// Carbon hotkeys are suspended for the duration, otherwise pressing an
 /// already-assigned chord would fire its action instead of reaching the field.
+///
+/// Capture must always end, or every hotkey stays disabled. So only one field
+/// listens at a time, and listening stops when its window closes or loses
+/// focus (a closed popover, a dismissed sheet) or when Reprise deactivates.
 final class ShortcutCaptureSession: ObservableObject {
     @Published private(set) var isCapturing = false
     /// Modifiers currently held, for a live "⌃⌥…" preview.
     @Published private(set) var liveModifiers: UInt32 = 0
 
+    private static weak var active: ShortcutCaptureSession?
     private var monitor: Any?
+    private var observers: [NSObjectProtocol] = []
     private var onKeyDown: ((NSEvent) -> Void)?
 
     func start(onKeyDown: @escaping (NSEvent) -> Void) {
         guard !isCapturing else { return }
+        Self.active?.stop()
+        Self.active = self
         HotkeyManager.shared.suspendAll()
         self.onKeyDown = onKeyDown
         isCapturing = true
         liveModifiers = 0
+
+        let center = NotificationCenter.default
+        observers.append(center.addObserver(forName: NSApplication.didResignActiveNotification,
+                                            object: nil, queue: .main) { [weak self] _ in self?.stop() })
+        if let window = NSApp.keyWindow {
+            for name in [NSWindow.didResignKeyNotification, NSWindow.willCloseNotification] {
+                observers.append(center.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+                    self?.stop()
+                })
+            }
+        }
         // Returning nil swallows the event, so menu key equivalents (⌘Q, ⌘W)
         // and the sheet's Esc/Return buttons do not act on the captured press.
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { [weak self] event in
@@ -50,7 +69,10 @@ final class ShortcutCaptureSession: ObservableObject {
     private func tearDown() {
         if let monitor { NSEvent.removeMonitor(monitor) }
         monitor = nil
+        for observer in observers { NotificationCenter.default.removeObserver(observer) }
+        observers.removeAll()
         onKeyDown = nil
+        if Self.active === self { Self.active = nil }
         HotkeyManager.shared.resumeAll()
     }
 
