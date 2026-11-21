@@ -2044,6 +2044,12 @@ struct SettingsPanel: View {
                 get: { state.playHotkey },
                 set: { state.playHotkey = $0; controller.reapplyHotkeys() }
             ))
+            HStack {
+                Spacer()
+                Button("Test Shortcuts…") { controller.showHotkeyDiagnostics() }
+                    .controlSize(.small)
+                    .help("See what macOS reports when you press a shortcut, and whether it fires")
+            }
             Text("Control shortcut keystrokes are excluded from recordings. Other input is still recorded while a hotkey is held. On a MacBook, F-keys need fn held — or turn on “Use F1, F2, etc. keys as standard function keys” in System Settings → Keyboard.")
                 .font(.system(size: 10))
                 .foregroundStyle(.secondary)

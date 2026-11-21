@@ -35,6 +35,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
     /// Macros already visited in the current chain run — breaks A→B→A cycles.
     private var chainVisited: Set<UUID> = []
     private var settingsWC: SettingsWindowController?
+    private var diagnosticsWC: HotkeyDiagnosticsWindowController?
     /// Click ripples shown over the screen during playback.
     private let clickOverlay = ClickRippleOverlay()
     /// Status banner shown while Reprise's windows are hidden.
@@ -842,8 +843,9 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
         if hiddenWindows.isEmpty { appWasActiveBeforeHiding = NSApp.isActive }
         let keyWindow = NSApp.keyWindow
         for window in NSApp.windows.filter(\.isVisible) {
-            // The status banner is click-through and reports on the run itself.
-            if window.identifier == StatusToastController.identifier { continue }
+            // The status banner and the shortcut test report on the run itself.
+            if window.identifier == StatusToastController.identifier
+                || window.identifier == HotkeyDiagnosticsWindowController.identifier { continue }
             if let panel = window as? NSSavePanel {
                 panel.cancel(nil)
             } else if let parent = window.sheetParent {
@@ -1267,6 +1269,30 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
                 object: NSNumber(value: targetIsWindow)
             )
         }
+    }
+
+    // MARK: - Shortcut test
+
+    /// Every assigned shortcut with a human label, for the shortcut test.
+    func shortcutBindings() -> [(label: String, binding: HotkeyBinding)] {
+        var list: [(label: String, binding: HotkeyBinding)] = [
+            ("Record / Stop", state.recordHotkey),
+            ("Stop everything", state.stopHotkey),
+            ("Play", state.playHotkey),
+        ]
+        for macro in library.macros {
+            if let hotkey = macro.hotkey { list.append(("“\(macro.name)”", hotkey)) }
+        }
+        return list
+    }
+
+    func showHotkeyDiagnostics() {
+        stopPlaybackBeforePresenting("Shortcut Test")
+        if popover.isShown { popover.performClose(nil) }
+        if diagnosticsWC == nil {
+            diagnosticsWC = HotkeyDiagnosticsWindowController(controller: self)
+        }
+        diagnosticsWC?.show()
     }
 
     // MARK: - Settings window

@@ -44,11 +44,29 @@ final class HotkeyManager {
 
     private var tap: CFMachPort?
     private var tapSource: CFRunLoopSource?
+    /// False when only a listen-only tap could be created (it detects chords
+    /// but cannot stop the frontmost app from also receiving them).
+    private var tapSwallows = false
     /// Keys whose hotkey press the tap swallowed; their release is swallowed too.
     private var swallowedKeys: Set<UInt16> = []
 
     /// True when hotkeys are matched by the event tap rather than Carbon.
     var usesEventTap: Bool { tap != nil }
+    var isSuspended: Bool { suspendCount > 0 }
+
+    /// Called on the main queue with the chord of every hotkey that fires.
+    /// Set only while the shortcut test window is open.
+    var onFire: ((HotkeyChord) -> Void)?
+
+    /// Which mechanism is delivering hotkeys right now, for the test window.
+    var engineDescription: String {
+        if suspendCount > 0 { return "Paused — a shortcut field is listening" }
+        if tap != nil {
+            return tapSwallows ? "Event tap (exact key codes)"
+                               : "Event tap, listen-only (the app in front also gets the keys)"
+        }
+        return "Carbon fallback — grant Accessibility for exact key matching"
+    }
 
     private init() {
         installHandler()
@@ -213,6 +231,7 @@ final class HotkeyManager {
 
     private func fire(_ id: UInt32, keyCode: UInt32) {
         guard !consumeSuppression(of: keyCode), !shouldSuppressControlAction else { return }
+        if let onFire, let chord = specs[id]?.chord { onFire(chord) }
         handlers[id]?()
     }
 
@@ -255,20 +274,33 @@ final class HotkeyManager {
 
     private func installTap() {
         let mask = (CGEventMask(1) << CGEventType.keyDown.rawValue) | (CGEventMask(1) << CGEventType.keyUp.rawValue)
-        guard let newTap = CGEvent.tapCreate(
-            tap: .cgSessionEventTap,
-            place: .headInsertEventTap,
-            options: .defaultTap,
-            eventsOfInterest: mask,
-            callback: { _, type, event, _ in
-                HotkeyManager.shared.handleTap(type: type, event: event)
-            },
-            userInfo: nil
-        ), let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, newTap, 0) else {
+        func create(_ options: CGEventTapOptions) -> CFMachPort? {
+            CGEvent.tapCreate(
+                tap: .cgSessionEventTap,
+                place: .headInsertEventTap,
+                options: options,
+                eventsOfInterest: mask,
+                callback: { _, type, event, _ in
+                    HotkeyManager.shared.handleTap(type: type, event: event)
+                },
+                userInfo: nil
+            )
+        }
+        // An active tap needs Accessibility; a listen-only one needs only
+        // Input Monitoring. Prefer swallowing, but detecting beats Carbon.
+        var swallows = true
+        var created = create(.defaultTap)
+        if created == nil {
+            created = create(.listenOnly)
+            swallows = false
+        }
+        guard let newTap = created,
+              let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, newTap, 0) else {
             NSLog("Reprise: hotkey event tap unavailable; using Carbon hotkeys.")
             return
         }
         tap = newTap
+        tapSwallows = swallows
         tapSource = source
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
         CGEvent.tapEnable(tap: newTap, enable: true)
