@@ -111,6 +111,9 @@ final class RecordingKeyboardFilterTests: XCTestCase {
         // Laptop F-keys carry the secondary-Fn flag; Carbon ignores it, so must we.
         XCTAssertTrue(filter.shouldIgnore(type: .keyDown, keyCode: UInt16(KeyCode.f6),
                                           appIsActive: false, keyIsDown: true, flags: .maskSecondaryFn))
+        // Release it: a key still held after an excluded press stays suppressed.
+        XCTAssertTrue(filter.shouldIgnore(type: .keyUp, keyCode: UInt16(KeyCode.f6),
+                                          appIsActive: false, keyIsDown: false))
         // ⌘F6 is a different chord and is recorded.
         XCTAssertFalse(filter.shouldIgnore(type: .keyDown, keyCode: UInt16(KeyCode.f6),
                                            appIsActive: false, keyIsDown: true, flags: .maskCommand))
