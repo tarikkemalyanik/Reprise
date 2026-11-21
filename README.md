@@ -28,7 +28,7 @@ Build it with `./build.sh` (see [Development](#development)), or download the DM
 - 📊 **Live progress everywhere** — playing card, menu-bar item, Dock badge and the Activity Center stay in sync.
 
 **Editing**
-- 📝 **Readable steps** — the editor shows a macro as actions such as *Click in Safari*, *Type “hello”*, *Press ⌘C*, *Drag*, *Scroll down 12 lines* and *Wait 1.5 s* (typed text follows your keyboard layout). Select a step to highlight it on the timeline; delete, shift or trim it like events. Switch to **Events** for the raw list.
+- 📝 **Readable steps** — the editor shows a macro as actions such as *Click in Safari*, *Type “hello”*, *Press ⌘C*, *Drag*, *Scroll down 12 lines* and *Wait 1.5 s* (typed text follows your keyboard layout). Pointer travel is its own *Move pointer* step. Hover any step — waits included — and click 🗑 to delete it (deleting a wait removes the pause), or use **Remove pointer moves** to drop all travel so playback jumps straight to each click. Select a step to highlight it on the timeline; shift or trim it like events. Everything is undoable. Switch to **Events** for the raw list.
 - 🧹 **Tidy up** — one click thins redundant mouse moves (keeping the exact point each click lands on) and shortens long pauses, e.g. anything over 2 s down to 0.5 s; never while a button is held. Undoable.
 - 🗺 **Click map** — each card shows a thumbnail of the displays with where the macro clicks and drags.
 - 🎛 **Macro editor** — color-coded timeline, drag-to-select, per-event inspector, time stretch, trim, shift, insert wait, full undo/redo.

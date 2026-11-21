@@ -54,7 +54,7 @@ struct MacroStepBuilder {
 
     func steps(from events: [RecordedEvent]) -> [MacroStep] {
         var steps: [MacroStep] = []
-        var pendingMoves: [Int] = []       // a pointer path awaiting the click it leads to
+        var pendingMoves: [Int] = []       // a run of pointer moves, emitted as its own step
         var pendingModifiers: [Int] = []   // modifier presses awaiting the next key/click
         var keyOwner: [UInt16: Int] = [:]  // keyCode → step that pressed it
         var lastClickPoint: CGPoint?
@@ -91,6 +91,9 @@ struct MacroStepBuilder {
                 i += 1
 
             case .leftMouseDown, .rightMouseDown, .otherMouseDown:
+                // The path to a click is its own "Move pointer" step, so it can
+                // be deleted while the click stays (the cursor then jumps).
+                flushMoves()
                 let button = Self.button(e)
                 var gesture = [i]
                 var end = e.location
@@ -119,8 +122,7 @@ struct MacroStepBuilder {
                     }
                     j += 1
                 }
-                let indices = pendingMoves + pendingModifiers + gesture
-                pendingMoves.removeAll()
+                let indices = pendingModifiers + gesture
                 pendingModifiers.removeAll()
                 let place = e.anchor.map { " in \(appName($0.app))" } ?? ""
                 let mods = Self.modifierSymbols(e.flags)
@@ -179,7 +181,15 @@ struct MacroStepBuilder {
                 i = j
 
             case .flagsChanged:
-                pendingModifiers.append(i)
+                // Releasing a modifier (⌘ after ⌘V) belongs to the key step it
+                // finished, not to whatever comes next or a "modifier keys" row.
+                if !Self.modifierIsDown(e), let last = steps.indices.last,
+                   [.type, .key, .shortcut].contains(steps[last].kind),
+                   !pendingModifiers.contains(where: { events[$0].keyCode == e.keyCode }) {
+                    extend(last, with: [i])
+                } else {
+                    pendingModifiers.append(i)
+                }
                 i += 1
 
             case .keyDown:
@@ -234,7 +244,11 @@ struct MacroStepBuilder {
         }
         flushMoves()
         if !pendingModifiers.isEmpty {
-            append(.modifiers, "Press modifier keys", nil, pendingModifiers)
+            if let last = steps.indices.last {
+                extend(last, with: pendingModifiers)
+            } else {
+                append(.modifiers, "Press modifier keys", nil, pendingModifiers)
+            }
         }
 
         // Order by the first event each step owns, then insert waits.
@@ -260,6 +274,20 @@ struct MacroStepBuilder {
         case .leftMouseDown, .leftMouseUp, .leftMouseDragged: return 0
         case .rightMouseDown, .rightMouseUp, .rightMouseDragged: return 1
         default: return max(2, e.mouseButton)
+        }
+    }
+
+    /// Whether a flagsChanged event presses (rather than releases) its key.
+    private static func modifierIsDown(_ e: RecordedEvent) -> Bool {
+        let flags = CGEventFlags(rawValue: e.flags)
+        switch e.keyCode {
+        case 54, 55: return flags.contains(.maskCommand)
+        case 56, 60: return flags.contains(.maskShift)
+        case 58, 61: return flags.contains(.maskAlternate)
+        case 59, 62: return flags.contains(.maskControl)
+        case 63: return flags.contains(.maskSecondaryFn)
+        case 57: return flags.contains(.maskAlphaShift)
+        default: return !flags.isEmpty
         }
     }
 

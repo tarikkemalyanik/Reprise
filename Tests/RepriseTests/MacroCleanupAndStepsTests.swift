@@ -51,7 +51,7 @@ final class MacroStepBuilderTests: XCTestCase {
         return b
     }
 
-    func testClickWithApproachPathIsOneStepNamedAfterItsApp() {
+    func testPointerPathIsItsOwnStepBeforeTheClick() {
         var down = RecordedEvent.make(.leftMouseDown, time: 0.2, x: 412, y: 188, clickCount: 1)
         down.anchor = WindowAnchor(app: "com.apple.Safari", frame: CGRect(x: 0, y: 0, width: 800, height: 600))
         let events: [RecordedEvent] = [
@@ -61,10 +61,12 @@ final class MacroStepBuilderTests: XCTestCase {
             .make(.leftMouseUp, time: 0.25, x: 412, y: 188, clickCount: 1),
         ]
         let steps = builder.steps(from: events)
-        XCTAssertEqual(steps.count, 1)
-        XCTAssertEqual(steps[0].title, "Click in Safari")
-        XCTAssertEqual(steps[0].detail, "at (412, 188)")
-        XCTAssertEqual(steps[0].indices, [0, 1, 2, 3])
+        XCTAssertEqual(steps.map(\.kind), [.move, .click])
+        XCTAssertEqual(steps[0].detail, "to (410, 186)")
+        XCTAssertEqual(steps[0].indices, [0, 1])
+        XCTAssertEqual(steps[1].title, "Click in Safari")
+        XCTAssertEqual(steps[1].detail, "at (412, 188)")
+        XCTAssertEqual(steps[1].indices, [2, 3])
     }
 
     func testDoubleClickMergesAndDragIsRecognised() {
@@ -104,6 +106,52 @@ final class MacroStepBuilderTests: XCTestCase {
         XCTAssertTrue(steps[0].indices.contains(0), "the Shift press belongs to the typing step")
         // Every event is owned by exactly one step.
         XCTAssertEqual(steps.flatMap(\.indices).sorted(), Array(events.indices))
+    }
+}
+
+final class StepEditingTests: XCTestCase {
+    private var builder: MacroStepBuilder {
+        var b = MacroStepBuilder()
+        b.character = { _, _, _ in nil }
+        return b
+    }
+
+    func testModifierReleaseBelongsToTheShortcutItEnds() {
+        // ⌘⇥ followed by releasing ⌘ (the trailing row in the screenshot).
+        let events: [RecordedEvent] = [
+            .make(.flagsChanged, time: 0, keyCode: 55, flags: ModFlag.command),
+            .make(.keyDown, time: 0.1, keyCode: 48, flags: ModFlag.command),
+            .make(.keyUp, time: 0.15, keyCode: 48, flags: ModFlag.command),
+            .make(.flagsChanged, time: 0.3, keyCode: 55, flags: 0),
+        ]
+        let steps = builder.steps(from: events)
+        XCTAssertEqual(steps.map(\.kind), [.shortcut])
+        XCTAssertEqual(steps[0].title, "Press ⌘⇥")
+        XCTAssertEqual(steps[0].indices, [0, 1, 2, 3])
+    }
+
+    func testRemovingAWaitPullsLaterEventsForward() {
+        let recorder = Recorder()
+        recorder.loadEvents([
+            .make(.keyDown, time: 0.1, keyCode: 0), .make(.keyUp, time: 0.2, keyCode: 0),
+            .make(.keyDown, time: 3.2, keyCode: 1), .make(.keyUp, time: 3.3, keyCode: 1),
+        ])
+        recorder.removePause(from: 0.2, to: 3.2)
+        assertTimes(recorder.events.map(\.time), [0.1, 0.2, 0.25, 0.35])
+        XCTAssertEqual(recorder.events.map(\.keyCode), [0, 0, 1, 1])
+    }
+
+    func testRemovingPointerMovesKeepsClicksAndDrags() {
+        let recorder = Recorder()
+        recorder.loadEvents([
+            .make(.mouseMoved, time: 0, x: 1, y: 1),
+            .make(.leftMouseDown, time: 0.1, x: 5, y: 5),
+            .make(.leftMouseDragged, time: 0.2, x: 9, y: 9),
+            .make(.leftMouseUp, time: 0.3, x: 9, y: 9),
+            .make(.mouseMoved, time: 0.4, x: 20, y: 20),
+        ])
+        XCTAssertEqual(recorder.removeMouseMoves(), 2)
+        XCTAssertEqual(recorder.events.map(\.kind), [.leftMouseDown, .leftMouseDragged, .leftMouseUp])
     }
 }
 

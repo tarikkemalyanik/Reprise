@@ -183,6 +183,29 @@ final class Recorder: ObservableObject {
         return result.report
     }
 
+    /// Drop every pointer move (drags are kept — they are the drag itself), so
+    /// playback jumps straight to each click. Call inside `performEdit`.
+    @discardableResult
+    func removeMouseMoves() -> Int {
+        let before = events.count
+        events.removeAll { $0.kind == .mouseMoved }
+        liveDuration = events.last?.time ?? 0
+        return before - events.count
+    }
+
+    /// Delete the pause between `start` and `end`: every event at or after
+    /// `end` moves earlier, leaving `keeping` seconds. Call inside `performEdit`.
+    func removePause(from start: TimeInterval, to end: TimeInterval, keeping: TimeInterval = 0.05) {
+        let delta = max(0, (end - start) - keeping)
+        guard delta > 0 else { return }
+        // Everything from `end` on moves by the same amount and still lands
+        // after `start`, so the order is preserved without re-sorting.
+        for i in events.indices where events[i].time >= end - 1e-9 {
+            events[i].time = max(0, events[i].time - delta)
+        }
+        liveDuration = events.last?.time ?? 0
+    }
+
     func clearAll() {
         events.removeAll()
         pending.removeAll()

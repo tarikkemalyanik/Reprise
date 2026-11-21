@@ -7,9 +7,13 @@ import AppKit
 struct StepListView: View {
     let steps: [MacroStep]
     @Binding var selection: Set<Int>
+    /// Deletes a step; for a wait, removes the pause itself.
     let onDelete: (MacroStep) -> Void
+    /// Deletes every pointer move, so playback jumps straight to each click.
+    let onRemoveAllMoves: () -> Void
 
     private var actionCount: Int { steps.filter { $0.kind != .wait }.count }
+    private var moveCount: Int { steps.filter { $0.kind == .move }.count }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -26,6 +30,14 @@ struct StepListView: View {
                     Text("\(selection.count) event\(selection.count == 1 ? "" : "s") selected")
                         .font(.system(size: 10.5, weight: .medium))
                         .foregroundStyle(Brand.red500)
+                }
+                if moveCount > 0 {
+                    Button(action: onRemoveAllMoves) {
+                        Label("Remove pointer moves", systemImage: "cursorarrow.slash")
+                            .font(.system(size: 10.5, weight: .medium))
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Delete all \(moveCount) Move pointer steps; clicks stay and the pointer jumps to them")
                 }
             }
 
@@ -44,12 +56,12 @@ struct StepListView: View {
                     ScrollView {
                         LazyVStack(spacing: 0) {
                             ForEach(steps) { step in
-                                StepRowView(step: step, selected: isSelected(step))
+                                StepRowView(step: step, selected: isSelected(step),
+                                            onDelete: { onDelete(step) })
                                     .onTapGesture { select(step) }
                                     .contextMenu {
-                                        if !step.indices.isEmpty {
-                                            Button("Delete Step", role: .destructive) { onDelete(step) }
-                                        }
+                                        Button(step.kind == .wait ? "Remove Wait" : "Delete Step",
+                                               role: .destructive) { onDelete(step) }
                                     }
                             }
                         }
@@ -88,7 +100,16 @@ struct StepListView: View {
 private struct StepRowView: View {
     let step: MacroStep
     let selected: Bool
+    let onDelete: () -> Void
     @State private var hovered = false
+
+    /// Typed text is in the title; a key step's detail only repeats its name.
+    private var visibleDetail: String? {
+        switch step.kind {
+        case .type, .key, .shortcut: return nil
+        default: return step.detail
+        }
+    }
 
     private var tint: Color {
         switch step.kind {
@@ -119,7 +140,7 @@ private struct StepRowView: View {
                     .font(.system(size: 12, weight: selected ? .semibold : (isWait ? .regular : .medium)))
                     .foregroundStyle(isWait ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
                     .lineLimit(1)
-                if let detail = step.detail, step.kind != .type {
+                if let detail = visibleDetail {
                     Text(detail)
                         .font(.system(size: 10.5, design: .monospaced))
                         .foregroundStyle(.secondary)
@@ -127,6 +148,19 @@ private struct StepRowView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+
+            if hovered {
+                Button(action: onDelete) {
+                    Image(systemName: "trash")
+                        .font(.system(size: 11, weight: .medium))
+                        .frame(width: 22, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .help(isWait ? "Remove this wait" : "Delete this step")
+                .accessibilityLabel(isWait ? "Remove wait" : "Delete \(step.title)")
+            }
 
             if !isWait {
                 Text(String(format: "%.2fs", step.start))
@@ -149,6 +183,7 @@ private struct StepRowView: View {
         .contentShape(Rectangle())
         .onHover { hovered = $0 }
         .accessibilityElement(children: .combine)
+        .accessibilityAction(named: isWait ? "Remove wait" : "Delete step") { onDelete() }
         .accessibilityAddTraits(selected ? [.isSelected] : [])
     }
 }

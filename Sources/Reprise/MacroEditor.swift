@@ -126,7 +126,8 @@ struct EditorView: View {
                             StepListView(
                                 steps: MacroStepBuilder.live().steps(from: recorder.events),
                                 selection: $selection,
-                                onDelete: deleteStep
+                                onDelete: deleteStep,
+                                onRemoveAllMoves: removeAllMoves
                             )
                         } else {
                             EventTableView(rows: rows, selection: $selection)
@@ -157,8 +158,22 @@ struct EditorView: View {
 
     private func deleteStep(_ step: MacroStep) {
         selection.removeAll()
-        recorder.performEdit(named: "Delete Step", undoManager: undoManager) {
-            recorder.deleteEvents(at: IndexSet(step.indices))
+        if step.kind == .wait {
+            // A wait has no events: deleting it removes the pause itself.
+            recorder.performEdit(named: "Remove Wait", undoManager: undoManager) {
+                recorder.removePause(from: step.start, to: step.end)
+            }
+        } else {
+            recorder.performEdit(named: "Delete Step", undoManager: undoManager) {
+                recorder.deleteEvents(at: IndexSet(step.indices))
+            }
+        }
+    }
+
+    private func removeAllMoves() {
+        selection.removeAll()
+        recorder.performEdit(named: "Remove Pointer Moves", undoManager: undoManager) {
+            recorder.removeMouseMoves()
         }
     }
 
