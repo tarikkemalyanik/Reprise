@@ -1,0 +1,6 @@
+# Store text with LF so shell scripts and Swift sources work on macOS even
+# when committed from Windows.
+* text=auto eol=lf
+
+*.png binary
+*.icns binary

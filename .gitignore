@@ -1,0 +1,20 @@
+# Build artifacts
+.build/
+.swiftpm/
+Reprise*.app/
+
+# macOS
+.DS_Store
+Icon?
+
+# Xcode
+*.xcodeproj/xcuserdata/
+*.xcodeproj/project.xcworkspace/xcuserdata/
+DerivedData/
+
+# Editor/session
+*.xcuserstate
+PR_BODY.md
+
+# Packaged disk images
+dist/
