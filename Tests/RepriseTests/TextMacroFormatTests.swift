@@ -119,13 +119,8 @@ final class TextMacroFormatTests: XCTestCase {
 
     func testExportUsesRepriseHeaderAndHeaderIsCaseInsensitive() throws {
         let events: [RecordedEvent] = [.make(.mouseMoved, time: 0, x: 1, y: 2)]
-        XCTAssertTrue(TextMacroFormat.export(events).hasPrefix("REPRISE 1
-"))
-        XCTAssertEqual(try TextMacroFormat.parse("reprise 1
-MOVE 1 2
-").events, events)
-        XCTAssertThrowsError(try TextMacroFormat.parse("SOMETHING ELSE
-MOVE 1 2
-"))
+        XCTAssertTrue(TextMacroFormat.export(events).hasPrefix("REPRISE 1\n"))
+        XCTAssertEqual(try TextMacroFormat.parse("reprise 1\nMOVE 1 2\n").events, events)
+        XCTAssertThrowsError(try TextMacroFormat.parse("SOMETHING ELSE\nMOVE 1 2\n"))
     }
 }
