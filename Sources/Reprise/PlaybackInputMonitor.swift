@@ -24,8 +24,14 @@ protocol PlaybackInputMonitoring: AnyObject {
 /// The launch shortcut may still be held when playback begins. Ignore only its
 /// repeats and release, without a grace period that could hide new user input.
 struct PlaybackInputFilter {
+    /// Physical pointer travel (points) tolerated before movement counts as
+    /// the user taking over. A resting palm on a trackpad or a mouse nudged
+    /// while pressing the hotkey otherwise stopped playback the instant it began.
+    static let pointerTolerance: Int64 = 6
+
     private var launchKeys: Set<CGKeyCode>
     private var launchButtons: Set<UInt32>
+    private var pointerTravel: Int64 = 0
 
     init(heldKeys: Set<CGKeyCode> = [], heldButtons: Set<UInt32> = []) {
         launchKeys = heldKeys
@@ -52,8 +58,13 @@ struct PlaybackInputFilter {
         case .leftMouseUp, .rightMouseUp, .otherMouseUp:
             let button = UInt32(truncatingIfNeeded: event.getIntegerValueField(.mouseEventButtonNumber))
             return launchButtons.remove(button) == nil
+        case .mouseMoved:
+            // Device deltas, not positions: playback itself moves the cursor.
+            pointerTravel += abs(event.getIntegerValueField(.mouseEventDeltaX))
+                + abs(event.getIntegerValueField(.mouseEventDeltaY))
+            return pointerTravel > Self.pointerTolerance
         case .leftMouseDown, .rightMouseDown, .otherMouseDown,
-             .mouseMoved, .leftMouseDragged, .rightMouseDragged,
+             .leftMouseDragged, .rightMouseDragged,
              .otherMouseDragged, .scrollWheel:
             return true
         default:

@@ -5,9 +5,10 @@ import XCTest
 final class PlaybackInputMonitorTests: XCTestCase {
     private func event(_ type: CGEventType, key: CGKeyCode = 0,
                        button: UInt32 = 0, repeats: Bool = false,
-                       synthetic: Bool = false) -> CGEvent {
+                       synthetic: Bool = false, delta: Int64 = 0) -> CGEvent {
         let event = CGEvent(source: nil)!
         event.type = type
+        event.setIntegerValueField(.mouseEventDeltaX, value: delta)
         event.setIntegerValueField(.keyboardEventKeycode, value: Int64(key))
         event.setIntegerValueField(.keyboardEventAutorepeat, value: repeats ? 1 : 0)
         event.setIntegerValueField(.mouseEventButtonNumber, value: Int64(button))
@@ -54,7 +55,15 @@ final class PlaybackInputMonitorTests: XCTestCase {
         XCTAssertTrue(filter.shouldInterrupt(type: .leftMouseUp, event: event(.leftMouseUp)))
         XCTAssertTrue(filter.shouldInterrupt(type: .leftMouseDown, event: event(.leftMouseDown)))
         XCTAssertTrue(filter.shouldInterrupt(type: .rightMouseDown, event: event(.rightMouseDown, button: 1)))
-        XCTAssertTrue(filter.shouldInterrupt(type: .mouseMoved, event: event(.mouseMoved)))
+        XCTAssertTrue(filter.shouldInterrupt(type: .mouseMoved, event: event(.mouseMoved, delta: 20)))
+    }
+
+    func testPointerJitterIsToleratedButRealMovementStops() {
+        var filter = PlaybackInputFilter()
+        XCTAssertFalse(filter.shouldInterrupt(type: .mouseMoved, event: event(.mouseMoved, delta: 2)))
+        XCTAssertFalse(filter.shouldInterrupt(type: .mouseMoved, event: event(.mouseMoved, delta: -3)))
+        // Travel accumulates: 2 + 3 + 4 exceeds the tolerance.
+        XCTAssertTrue(filter.shouldInterrupt(type: .mouseMoved, event: event(.mouseMoved, delta: 4)))
     }
 
     func testDragsAndScrollStopEvenWithLaunchInputsHeld() {

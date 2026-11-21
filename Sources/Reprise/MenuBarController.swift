@@ -37,6 +37,8 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
     private var settingsWC: SettingsWindowController?
     /// Click ripples shown over the screen during playback.
     private let clickOverlay = ClickRippleOverlay()
+    /// Status banner shown while Reprise's windows are hidden.
+    private let toast = StatusToastController()
     /// Windows hidden for a recording or playback, restored when it ends.
     private var hiddenWindows: [NSWindow] = []
     private var appWasActiveBeforeHiding = false
@@ -97,6 +99,13 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in self?.refreshIcon(); self?.updateDockBadge() }
             .store(in: &cancellables)
+        // Mirror status updates into a banner whenever Reprise's own status line
+        // can't be seen — after a hotkey, or while playback has hidden it.
+        state.$statusMessage
+            .dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] message in self?.showToastIfWindowHidden(message) }
+            .store(in: &cancellables)
         player.$currentLoop
             .removeDuplicates()
             .receive(on: RunLoop.main)
@@ -107,6 +116,16 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in self?.refreshIcon(); self?.updateDockBadge() }
             .store(in: &cancellables)
+    }
+
+    private func showToastIfWindowHidden(_ message: String) {
+        // A banner during capture could swallow clicks in its area.
+        guard !message.isEmpty, !recorder.isRecording, !state.recordingCountdownActive else { return }
+        let windowVisible = NSApp.isActive && NSApp.windows.contains {
+            $0.isVisible && !($0 is NSPanel)
+        }
+        guard !windowVisible else { return }
+        toast.show(message)
     }
 
     private func refreshIcon() {
@@ -608,6 +627,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
         }
         let ok = recorder.startRecording()
         if ok {
+            toast.hide()
             if state.showRecordingHUD { hud?.show() }
             state.statusMessage = "Recording…"
             SoundController.shared.play(.recordStart)
@@ -822,6 +842,8 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
         if hiddenWindows.isEmpty { appWasActiveBeforeHiding = NSApp.isActive }
         let keyWindow = NSApp.keyWindow
         for window in NSApp.windows.filter(\.isVisible) {
+            // The status banner is click-through and reports on the run itself.
+            if window.identifier == StatusToastController.identifier { continue }
             if let panel = window as? NSSavePanel {
                 panel.cancel(nil)
             } else if let parent = window.sheetParent {
