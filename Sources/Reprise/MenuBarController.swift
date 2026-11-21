@@ -37,6 +37,9 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
     private var settingsWC: SettingsWindowController?
     /// Click ripples shown over the screen during playback.
     private let clickOverlay = ClickRippleOverlay()
+    /// Windows hidden for a recording or playback, restored when it ends.
+    private var hiddenWindows: [NSWindow] = []
+    private var appWasActiveBeforeHiding = false
 
     override init() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -236,6 +239,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
             recorder.loadEvents(m.events)
         }
         hud?.hide()
+        restoreHiddenWindows()
         state.statusMessage = "Recording discarded."
         SoundController.shared.play(.error)
     }
@@ -273,6 +277,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
                 if self.recorder.isRecording {
                     self.recorder.stopRecording()
                     self.hud?.hide()
+                    self.restoreHiddenWindows()
                     activity = "Recording"
                 } else if self.player.isPlaying || self.playbackPending {
                     self.stopPlayback()
@@ -529,7 +534,10 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
 
     // MARK: - Actions
 
-    func toggleRecording() {
+    /// `restoreWindows: false` when another run starts right away (stopping a
+    /// recording to play): bringing Reprise forward in between would steal the
+    /// target app's focus, so the windows stay hidden until that run ends.
+    func toggleRecording(restoreWindows: Bool = true) {
         guard !HotkeyManager.shared.shouldSuppressControlAction else { return }
         // A second press during the countdown means "never mind".
         if let countdown, countdown.isActive {
@@ -537,6 +545,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
             state.recordingCountdownActive = false
             state.statusMessage = "Recording cancelled."
             performHaptic(.alignment)
+            restoreHiddenWindows()
             return
         }
         if recorder.isRecording {
@@ -558,6 +567,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
                 }
             }
             hud?.hide()
+            if restoreWindows { restoreHiddenWindows() }
         } else {
             beginRecordingFlow()
         }
@@ -572,7 +582,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
             reportBlocked("Input Monitoring permission is required to record.")
             return
         }
-        if player.isPlaying || playbackPending { stopPlayback() }
+        if player.isPlaying || playbackPending { stopPlayback(restoreWindows: false) }
         persistCurrentMacroIfNeeded()
         prepareInterfaceForCapture()
 
@@ -605,6 +615,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
         } else {
             state.statusMessage = "Could not start recording. Check Input Monitoring permission."
             SoundController.shared.play(.error)
+            restoreHiddenWindows()
         }
     }
 
@@ -618,6 +629,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
             return
         }
         if player.isPlaying || playbackPending { stopPlayback() }
+        restoreHiddenWindows()
         state.statusMessage = "Stopped."
     }
 
@@ -632,16 +644,18 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
             return
         }
         if player.isPlaying || playbackPending { stopPlayback() }
+        restoreHiddenWindows()
         state.statusMessage = "Emergency stop."
     }
 
-    private func stopPlayback() {
+    private func stopPlayback(restoreWindows: Bool = true) {
         playbackRequestGeneration &+= 1
         playbackPending = false
         player.stop()
         performHaptic(.levelChange)
         playingMacroID = nil
         chainVisited.removeAll()
+        if restoreWindows { restoreHiddenWindows() }
     }
 
     func play() {
@@ -670,7 +684,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
             countdown.cancel()
             state.recordingCountdownActive = false
         }
-        if recorder.isRecording { toggleRecording() }
+        if recorder.isRecording { toggleRecording(restoreWindows: false) }
         if player.isPlaying || playbackPending { return }
         if !isChained { chainVisited.removeAll() }
         let macro = library.currentMacro
@@ -748,6 +762,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
                 if let id = chainID, let next = self.library.macros.first(where: { $0.id == id }) {
                     guard !self.chainVisited.contains(id) else {
                         self.state.statusMessage = "Chain stopped (loop detected)."
+                        self.restoreHiddenWindows()
                         return
                     }
                     self.state.statusMessage = "Chaining to \(next.name)…"
@@ -759,6 +774,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
                     self.play(isChained: true)
                 } else {
                     self.state.statusMessage = "Playback finished."
+                    self.restoreHiddenWindows()
                 }
             }
         }
@@ -779,6 +795,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
     private func reportBlocked(_ message: String) {
         state.statusMessage = message
         NSSound.beep()
+        restoreHiddenWindows()
         if state.menuBarOnly {
             showPopoverProgrammatically()
         } else {
@@ -802,13 +819,37 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
         // main run loop nested after it has disappeared.
         if NSApp.modalWindow != nil { NSApp.abortModal() }
 
+        if hiddenWindows.isEmpty { appWasActiveBeforeHiding = NSApp.isActive }
+        let keyWindow = NSApp.keyWindow
         for window in NSApp.windows.filter(\.isVisible) {
             if let panel = window as? NSSavePanel {
                 panel.cancel(nil)
             } else if let parent = window.sheetParent {
                 parent.endSheet(window, returnCode: .cancel)
+            } else if !(window is NSPanel), !hiddenWindows.contains(where: { $0 === window }) {
+                // Remember regular windows (library, editor, settings) so they
+                // come back afterwards; the key window last, so it ends up on top.
+                if window === keyWindow { hiddenWindows.append(window) } else { hiddenWindows.insert(window, at: 0) }
             }
             window.orderOut(nil)
+        }
+    }
+
+    /// Brings back the windows hidden for the last recording or playback.
+    /// Without this they stayed hidden, which looked as if Reprise had quit.
+    /// If Reprise was in front, it comes back to the front; if the run was
+    /// started by a hotkey from another app, the windows return behind that
+    /// app instead of covering the user's work.
+    private func restoreHiddenWindows() {
+        guard !hiddenWindows.isEmpty else { return }
+        let windows = hiddenWindows
+        hiddenWindows.removeAll()
+        if appWasActiveBeforeHiding {
+            NSApp.activate(ignoringOtherApps: true)
+            for window in windows { window.orderFront(nil) }
+            windows.last?.makeKey()
+        } else {
+            for window in windows.reversed() { window.orderBack(nil) }
         }
     }
 
@@ -825,8 +866,8 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
     func playMacroByID(_ id: UUID) {
         guard !HotkeyManager.shared.shouldSuppressControlAction else { return }
         guard let macro = library.macros.first(where: { $0.id == id }) else { return }
-        if recorder.isRecording { toggleRecording() }
-        if player.isPlaying || playbackPending { stopPlayback() }
+        if recorder.isRecording { toggleRecording(restoreWindows: false) }
+        if player.isPlaying || playbackPending { stopPlayback(restoreWindows: false) }
         persistCurrentMacroIfNeeded()
         chainVisited.removeAll()
         library.select(id: id)
