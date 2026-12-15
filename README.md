@@ -220,4 +220,4 @@ Requires the macOS 26 SDK (Xcode 26+) to compile the Liquid Glass layer; the app
 
 ## License
 
-[MIT](LICENSE) — © 2026 Aarav Bhargava.
+[MIT](LICENSE) — © 2026 tarikkemalyanik. Based on earlier work by Aarav Bhargava; the original copyright notice is kept in [LICENSE](LICENSE).
